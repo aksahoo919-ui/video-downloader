@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>YouTube Viewer (privacy-enhanced)</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #181b22;
+    --border: #2a2f3a;
+    --text: #e6e8ec;
+    --muted: #9aa1ad;
+    --accent: #e53935;
+    --accent-hover: #ff5248;
+    --error: #ff8a80;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    justify-content: center;
+    padding: 32px 16px;
+  }
+  main { width: 100%; max-width: 960px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: 0.9rem; }
+  form { display: flex; gap: 8px; }
+  input[type="text"] {
+    flex: 1;
+    padding: 12px 14px;
+    font-size: 1rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--accent); }
+  button {
+    padding: 12px 20px;
+    font-size: 1rem;
+    font-weight: 600;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    cursor: pointer;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.secondary {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-weight: 400;
+    padding: 6px 12px;
+    font-size: 0.85rem;
+  }
+  button.secondary:hover { color: var(--text); border-color: var(--muted); }
+  .options { margin-top: 10px; color: var(--muted); font-size: 0.9rem; }
+  .options label { margin-right: 16px; cursor: pointer; }
+  #error { color: var(--error); min-height: 1.4em; margin: 10px 0; font-size: 0.95rem; }
+  .player {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .player iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .placeholder {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); text-align: center; padding: 16px;
+  }
+  .recent { margin-top: 24px; }
+  .recent-head { display: flex; justify-content: space-between; align-items: center; }
+  .recent h2 { font-size: 1rem; margin: 0; color: var(--muted); font-weight: 500; }
+  .recent ul { list-style: none; padding: 0; margin: 10px 0 0; }
+  .recent li {
+    padding: 8px 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    margin-bottom: 6px;
+    cursor: pointer;
+    font-size: 0.9rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .recent li:hover { border-color: var(--accent); }
+  footer { margin-top: 24px; color: var(--muted); font-size: 0.8rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>YouTube Viewer</h1>
+  <p class="sub">Paste a YouTube link to watch it via <strong>youtube-nocookie.com</strong> (privacy-enhanced mode).</p>
+
+  <form id="form" autocomplete="off">
+    <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..." aria-label="YouTube video link" autofocus>
+    <button type="submit">Play</button>
+  </form>
+
+  <div class="options">
+    <label><input type="checkbox" id="autoplay" checked> Autoplay</label>
+    <label><input type="checkbox" id="saveRecent" checked> Remember recent videos</label>
+  </div>
+
+  <div id="error" role="alert"></div>
+
+  <div class="player" id="player">
+    <div class="placeholder">Your video will appear here.<br>Tip: you can also paste directly anywhere on this page.</div>
+  </div>
+
+  <section class="recent" id="recentSection" hidden>
+    <div class="recent-head">
+      <h2>Recent</h2>
+      <button type="button" class="secondary" id="clearRecent">Clear</button>
+    </div>
+    <ul id="recentList"></ul>
+  </section>
+
+  <footer>
+    Supports watch, youtu.be, shorts, live, embed and playlist links, plus start times (t=).
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  const EMBED_BASE = "https://www.youtube-nocookie.com/embed/";
+  const RECENT_KEY = "ytViewer.recent";
+  const MAX_RECENT = 10;
+  const ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+  const form = document.getElementById("form");
+  const input = document.getElementById("url");
+  const errorBox = document.getElementById("error");
+  const player = document.getElementById("player");
+  const autoplayBox = document.getElementById("autoplay");
+  const saveRecentBox = document.getElementById("saveRecent");
+  const recentSection = document.getElementById("recentSection");
+  const recentList = document.getElementById("recentList");
+  const clearRecentBtn = document.getElementById("clearRecent");
+
+  // Convert "1h2m3s", "90s", "90" into seconds.
+  function parseTime(t) {
+    if (!t) return 0;
+    if (/^\d+$/.test(t)) return parseInt(t, 10);
+    const m = t.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/);
+    if (!m) return 0;
+    return (parseInt(m[1] || 0, 10) * 3600) +
+           (parseInt(m[2] || 0, 10) * 60) +
+           parseInt(m[3] || 0, 10);
+  }
+
+  // Returns { videoId, playlistId, start } or null.
+  function parseYouTube(raw) {
+    let text = (raw || "").trim();
+    if (!text) return null;
+
+    if (ID_RE.test(text)) return { videoId: text, playlistId: null, start: 0 };
+
+    if (!/^https?:\/\//i.test(text)) text = "https://" + text;
+
+    let url;
+    try { url = new URL(text); } catch (e) { return null; }
+
+    const host = url.hostname.replace(/^(www\.|m\.|music\.)/, "").toLowerCase();
+    const parts = url.pathname.split("/").filter(Boolean);
+    const params = url.searchParams;
+    let videoId = null;
+
+    if (host === "youtu.be") {
+      videoId = parts[0];
+    } else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+      if (parts[0] === "watch") {
+        videoId = params.get("v");
+      } else if (["embed", "shorts", "live", "v", "e"].includes(parts[0])) {
+        videoId = parts[1];
+      } else if (parts[0] === "playlist") {
+        videoId = null;
+      } else {
+        return null;
+      }
+    } else {
+      return null;
+    }
+
+    const playlistId = params.get("list");
+    if (videoId && !ID_RE.test(videoId)) videoId = null;
+    if (!videoId && !playlistId) return null;
+
+    const start = parseTime(params.get("t") || params.get("start"));
+    return { videoId, playlistId, start };
+  }
+
+  function buildEmbedUrl(info) {
+    const q = new URLSearchParams();
+    let path;
+    if (info.videoId) {
+      path = EMBED_BASE + encodeURIComponent(info.videoId);
+      if (info.playlistId) q.set("list", info.playlistId);
+    } else {
+      path = EMBED_BASE + "videoseries";
+      q.set("list", info.playlistId);
+    }
+    if (info.start) q.set("start", String(info.start));
+    if (autoplayBox.checked) q.set("autoplay", "1");
+    q.set("rel", "0");
+    q.set("modestbranding", "1");
+    return path + "?" + q.toString();
+  }
+
+  function showError(msg) { errorBox.textContent = msg || ""; }
+
+  function play(raw) {
+    const info = parseYouTube(raw);
+    if (!info) {
+      showError("That doesn't look like a valid YouTube video or playlist link.");
+      return;
+    }
+    showError("");
+
+    const iframe = document.createElement("iframe");
+    iframe.src = buildEmbedUrl(info);
+    iframe.title = "YouTube video player";
+    iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    iframe.allowFullscreen = true;
+
+    player.replaceChildren(iframe);
+
+    if (saveRecentBox.checked) addRecent(raw.trim());
+    history.replaceState(null, "", "#" + encodeURIComponent(raw.trim()));
+  }
+
+  // ---- Recent list (stored only in this browser) ----
+  function loadRecent() {
+    try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; }
+    catch (e) { return []; }
+  }
+  function saveRecent(list) {
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ }
+  }
+  function addRecent(link) {
+    const list = loadRecent().filter(function (x) { return x !== link; });
+    list.unshift(link);
+    saveRecent(list.slice(0, MAX_RECENT));
+    renderRecent();
+  }
+  function renderRecent() {
+    const list = loadRecent();
+    recentList.replaceChildren();
+    list.forEach(function (link) {
+      const li = document.createElement("li");
+      li.textContent = link;
+      li.title = link;
+      li.addEventListener("click", function () { input.value = link; play(link); });
+      recentList.appendChild(li);
+    });
+    recentSection.hidden = list.length === 0;
+  }
+  clearRecentBtn.addEventListener("click", function () {
+    saveRecent([]);
+    renderRecent();
+  });
+
+  // ---- Events ----
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    play(input.value);
+  });
+
+  // Paste anywhere on the page (outside the input) to play immediately.
+  document.addEventListener("paste", function (e) {
+    if (e.target === input) return;
+    const text = (e.clipboardData || window.clipboardData).getData("text");
+    if (text) {
+      input.value = text.trim();
+      play(text);
+    }
+  });
+
+  // Pasting into the input also auto-plays if it's a valid link.
+  input.addEventListener("paste", function () {
+    setTimeout(function () {
+      if (parseYouTube(input.value)) play(input.value);
+    }, 0);
+  });
+
+  renderRecent();
+
+  // Support links like youtube_viewer.html#https://youtu.be/xxxx
+  if (location.hash.length > 1) {
+    const fromHash = decodeURIComponent(location.hash.slice(1));
+    input.value = fromHash;
+    play(fromHash);
+  }
+})();
+</script>
+</body>
+</html>

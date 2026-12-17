@@ -80,6 +80,7 @@
     display: flex; align-items: center; justify-content: center;
     color: var(--muted); text-align: center; padding: 16px;
   }
+  .placeholder.blocked { color: var(--error); font-size: 1.05rem; }
   .recent { margin-top: 24px; }
   .recent-head { display: flex; justify-content: space-between; align-items: center; }
   .recent h2 { font-size: 1rem; margin: 0; color: var(--muted); font-weight: 500; }
@@ -219,8 +220,70 @@
     if (autoplayBox.checked) q.set("autoplay", "1");
     q.set("rel", "0");
     q.set("modestbranding", "1");
+    // Lets the player report errors to this page (used to block restricted videos).
+    q.set("enablejsapi", "1");
+    if (location.origin && location.origin !== "null") q.set("origin", location.origin);
     return path + "?" + q.toString();
   }
+
+  // ---- Blocking age-restricted, private and removed videos ----
+  // YouTube's embedded player refuses these videos and reports an error code.
+  // When that happens the player is removed entirely, so YouTube's own error
+  // screen (with its "Watch on YouTube" link) is never shown.
+  const PLAYER_ORIGIN = "https://www.youtube-nocookie.com";
+  const BLOCKED_MESSAGES = {
+    100: "This video is private, hidden or has been removed, so it can't be shown here.",
+    101: "This video is age-restricted or not allowed to be shown outside YouTube, so it is blocked here.",
+    150: "This video is age-restricted or not allowed to be shown outside YouTube, so it is blocked here.",
+    152: "This video is age-restricted or not allowed to be shown outside YouTube, so it is blocked here."
+  };
+  let currentFrame = null;
+  let listenTimer = null;
+
+  function blockVideo(code) {
+    clearInterval(listenTimer);
+    currentFrame = null;
+    const msg = BLOCKED_MESSAGES[code] ||
+      "This video can't be played here (it may be restricted, private or unavailable).";
+    const box = document.createElement("div");
+    box.className = "placeholder blocked";
+    box.textContent = "\u26D4 " + msg;
+    player.replaceChildren(box);
+    showError(msg);
+  }
+
+  // Ask the player to start sending events (same handshake YouTube's own API uses).
+  function startListening(iframe) {
+    clearInterval(listenTimer);
+    let tries = 0;
+    const send = function () {
+      if (iframe !== currentFrame || !iframe.contentWindow || tries++ > 40) {
+        clearInterval(listenTimer);
+        return;
+      }
+      const base = { id: 1, channel: "widget" };
+      iframe.contentWindow.postMessage(JSON.stringify(Object.assign({ event: "listening" }, base)), PLAYER_ORIGIN);
+      iframe.contentWindow.postMessage(JSON.stringify(Object.assign(
+        { event: "command", func: "addEventListener", args: ["onError"] }, base)), PLAYER_ORIGIN);
+    };
+    send();
+    listenTimer = setInterval(send, 250);
+  }
+
+  window.addEventListener("message", function (e) {
+    if (e.origin !== PLAYER_ORIGIN || !currentFrame || e.source !== currentFrame.contentWindow) return;
+    let data;
+    try { data = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch (err) { return; }
+    if (!data || typeof data !== "object") return;
+
+    if (data.event === "onError") {
+      blockVideo(Number(data.info));
+    } else if (data.event === "onReady" || data.event === "initialDelivery") {
+      // The player is talking to us; keep the handshake going a little longer
+      // so the error listener is registered, then stop.
+      setTimeout(function () { clearInterval(listenTimer); }, 1500);
+    }
+  });
 
   function showError(msg) { errorBox.textContent = msg || ""; }
 
@@ -238,7 +301,9 @@
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
     iframe.referrerPolicy = "strict-origin-when-cross-origin";
     iframe.allowFullscreen = true;
+    iframe.addEventListener("load", function () { startListening(iframe); });
 
+    currentFrame = iframe;
     player.replaceChildren(iframe);
 
     if (saveRecentBox.checked) addRecent(raw.trim());

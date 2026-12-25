@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<!-- Filled in by .github/workflows/pages.yml from the YOUTUBE_API_KEY repository secret. -->
+<meta name="youtube-api-key" content="__YOUTUBE_API_KEY__">
 <title>YouTube Viewer (privacy-enhanced)</title>
 <style>
   :root {
@@ -81,6 +83,15 @@
     color: var(--muted); text-align: center; padding: 16px;
   }
   .placeholder.blocked { color: var(--error); font-size: 1.05rem; }
+  .description {
+    margin-top: 16px;
+    padding: 14px 16px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .description h2 { font-size: 1rem; margin: 0 0 8px; color: var(--muted); font-weight: 500; }
+  .description p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 0.95rem; }
   .recent { margin-top: 24px; }
   .recent-head { display: flex; justify-content: space-between; align-items: center; }
   .recent h2 { font-size: 1rem; margin: 0; color: var(--muted); font-weight: 500; }
@@ -122,6 +133,11 @@
     <div class="placeholder">Your video will appear here.<br>Tip: you can also paste directly anywhere on this page.</div>
   </div>
 
+  <section class="description" id="descriptionSection" hidden>
+    <h2>Description</h2>
+    <p id="descriptionText"></p>
+  </section>
+
   <section class="recent" id="recentSection" hidden>
     <div class="recent-head">
       <h2>Recent</h2>
@@ -151,6 +167,8 @@
   const autoplayBox = document.getElementById("autoplay");
   const saveRecentBox = document.getElementById("saveRecent");
   const recentSection = document.getElementById("recentSection");
+  const descriptionSection = document.getElementById("descriptionSection");
+  const descriptionText = document.getElementById("descriptionText");
   const recentList = document.getElementById("recentList");
   const clearRecentBtn = document.getElementById("clearRecent");
 
@@ -238,18 +256,73 @@
     152: "This video is age-restricted or not allowed to be shown outside YouTube, so it is blocked here."
   };
   let currentFrame = null;
+  let currentVideoId = null;
+  let playToken = 0; // Changes on every request, so late lookups are ignored.
   let listenTimer = null;
 
   function blockVideo(code) {
+    blockWithMessage(BLOCKED_MESSAGES[code] ||
+      "This video can't be played here (it may be restricted, private or unavailable).");
+  }
+
+  function blockWithMessage(msg) {
+    playToken++;
     clearInterval(listenTimer);
     currentFrame = null;
-    const msg = BLOCKED_MESSAGES[code] ||
-      "This video can't be played here (it may be restricted, private or unavailable).";
+    currentVideoId = null;
+    showDescription(null);
     const box = document.createElement("div");
     box.className = "placeholder blocked";
     box.textContent = "\u26D4 " + msg;
     player.replaceChildren(box);
     showError(msg);
+  }
+
+  // ---- Video details: description, age restriction and visibility ----
+  const API_KEY = (function () {
+    const key = document.querySelector('meta[name="youtube-api-key"]').content.trim();
+    return key.startsWith("__") ? "" : key;
+  })();
+
+  function showDescription(text) {
+    descriptionText.textContent = text === null ? "" : (text.trim() || "This video has no description.");
+    descriptionSection.hidden = text === null;
+  }
+
+  // Resolves to { blocked: message } or { description: text }.
+  async function lookUpVideo(videoId) {
+    const q = new URLSearchParams({ part: "snippet,contentDetails,status", id: videoId, key: API_KEY });
+    let data;
+    try {
+      const res = await fetch("https://www.googleapis.com/youtube/v3/videos?" + q);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      data = await res.json();
+    } catch (e) {
+      // Not playing is deliberate: an unchecked video might be a hidden one.
+      return { blocked: "This video couldn't be checked, so it wasn't played. Please try again later." };
+    }
+    const video = data.items && data.items[0];
+    if (!video) return { blocked: BLOCKED_MESSAGES[100] };
+    if (video.status.privacyStatus !== "public") {
+      return { blocked: "This video is hidden (not public), so it is blocked here." };
+    }
+    const rating = video.contentDetails.contentRating;
+    if (rating && rating.ytRating === "ytAgeRestricted") {
+      return { blocked: "This video is age-restricted, so it is blocked here." };
+    }
+    return { description: video.snippet.description || "" };
+  }
+
+  // The player moved to another video (for example, the next one in a playlist).
+  async function onVideoChanged(videoId) {
+    if (!API_KEY || !ID_RE.test(videoId) || videoId === currentVideoId) return;
+    currentVideoId = videoId;
+    showDescription(null);
+    const token = playToken;
+    const result = await lookUpVideo(videoId);
+    if (token !== playToken || videoId !== currentVideoId) return;
+    if (result.blocked) blockWithMessage(result.blocked);
+    else showDescription(result.description);
   }
 
   // Ask the player to start sending events (same handshake YouTube's own API uses).
@@ -276,6 +349,9 @@
     try { data = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch (err) { return; }
     if (!data || typeof data !== "object") return;
 
+    const videoData = data.info && data.info.videoData;
+    if (videoData && videoData.video_id) onVideoChanged(videoData.video_id);
+
     if (data.event === "onError") {
       blockVideo(Number(data.info));
     } else if (data.event === "onReady" || data.event === "initialDelivery") {
@@ -287,13 +363,32 @@
 
   function showError(msg) { errorBox.textContent = msg || ""; }
 
-  function play(raw) {
+  async function play(raw) {
     const info = parseYouTube(raw);
     if (!info) {
       showError("That doesn't look like a valid YouTube video or playlist link.");
       return;
     }
     showError("");
+    showDescription(null);
+    const token = ++playToken;
+    clearInterval(listenTimer);
+    currentFrame = null;
+    currentVideoId = info.videoId;
+
+    if (API_KEY && info.videoId) {
+      const box = document.createElement("div");
+      box.className = "placeholder";
+      box.textContent = "Loading\u2026";
+      player.replaceChildren(box);
+      const result = await lookUpVideo(info.videoId);
+      if (token !== playToken) return;
+      if (result.blocked) {
+        blockWithMessage(result.blocked);
+        return;
+      }
+      showDescription(result.description);
+    }
 
     const iframe = document.createElement("iframe");
     iframe.src = buildEmbedUrl(info);

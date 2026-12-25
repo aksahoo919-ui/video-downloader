@@ -26,11 +26,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Prepare site
+        env:
+          # Optional. Without it the viewer still plays videos, but shows no description.
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
           mkdir -p _site
           cp -r web/. _site/
+          key="$(printf '%s' "$YOUTUBE_API_KEY" | tr -d '[:space:]')"
+          sed -i "s|__YOUTUBE_API_KEY__|$key|" _site/youtube_viewer.html
           # Serve the viewer at the site root as well as at its own name.
-          cp web/youtube_viewer.html _site/index.html
+          cp _site/youtube_viewer.html _site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

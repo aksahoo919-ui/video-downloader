@@ -29,7 +29,8 @@
     justify-content: center;
     padding: 32px 16px;
   }
-  main { width: 100%; max-width: 960px; }
+  /* As wide as the window allows, while a 16:9 video still fits the window's height. */
+  main { width: 100%; max-width: max(960px, calc((100vh - 32px) * 16 / 9)); }
   h1 { font-size: 1.5rem; margin: 0 0 4px; }
   .sub { color: var(--muted); margin: 0 0 24px; font-size: 0.9rem; }
   form { display: flex; gap: 8px; }
@@ -91,7 +92,7 @@
     border-radius: 10px;
   }
   .description h2 { font-size: 1rem; margin: 0 0 8px; color: var(--muted); font-weight: 500; }
-  .description p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 0.95rem; }
+  .description p { margin: 0; max-width: 110ch; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 0.95rem; }
   .recent { margin-top: 24px; }
   .recent-head { display: flex; justify-content: space-between; align-items: center; }
   .recent h2 { font-size: 1rem; margin: 0; color: var(--muted); font-weight: 500; }
